@@ -34,7 +34,7 @@ could you update status for supra run at following directory,rtg_oss_feint/supra
 could you report timing and area for following directory,rtg_oss_feint/supra/synthesis_timing.csh $refDir $ip $tile $integer $tag $noLsf,134,start run,,,abinbaba@amd.com
 could you summarize the static check run at following directory ,rtg_oss_feint/umc/static_check_summary.csh $refDir $ip $tile $integer $tag ,134,start run,,,abinbaba@amd.com
 could you remove TB dir below ,rtg_oss_feint/supra/delete_tilebuilder_dir.csh $refDir $tag ,134,start run,,,abinbaba@amd.com
-could you run supra regression for target at following directory,rtg_oss_feint/supra/make_tilebuilder_run.csh $tile $refDir $target $tag ,134,start run,,,abinbaba@amd.com
+could you run supra regression for target at following directory,rtg_oss_feint/supra/make_tilebuilder_run.csh $tile $refDir $target $tag $corner ,134,start run,,,abinbaba@amd.com
 could you update the params ,rtg_oss_feint/supra/update_params.csh $tile $runDir $refDir $params $target $tag,31,update,support quoting mail,,,abinbaba@amd.com
 could you add the params ,rtg_oss_feint/supra/update_params.csh $tile $runDir $refDir $params $target $tag,31,update,support quoting mail,,,abinbaba@amd.com
 could you update params to params center,rtg_oss_feint/supra/update_params_to_center.csh $tile $runDir $refDir $tag  $noLsf,55,update,,,simon1.chen@amd.com

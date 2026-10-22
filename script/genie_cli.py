@@ -1431,7 +1431,7 @@ class GenieCLI:
             'runDir': 'runDir', 'refDir': 'refDir', 'target': 'target', 'noLsf': 'noLsf',
             'digit': 'digit', 'date': 'date', 'integer': 'integer', 'unit': 'unit', 'repeat': 'repeat',
             'regu': 'regu', 'table': 'table', 'preposition': 'preposition',
-            'clk': 'clk', 'pvt': 'pvt', 'block': 'block', 'role': 'role',
+            'clk': 'clk', 'pvt': 'pvt', 'corner': 'corner', 'block': 'block', 'role': 'role',
             'stage': 'stage', 'cmds': 'cmds', 'snpstcl': 'snpstcl',
             'analogip': 'analogip', 'sram': 'sram', 'std': 'std', 'edatool': 'edatool',
             'checkType': 'checkType', 'updateType': 'updateType',

@@ -2,6 +2,7 @@ set tile = $1
 set refDir = $2
 set target = $3
 set tag = $4
+set corner = $5
 set source_dir = `pwd`
 set target_run_dir = ":"
 set reply = ""
@@ -11,6 +12,17 @@ touch $source_dir/data/${tag}_spec
 set tile_name = `echo $tile | sed 's/:/ /g' | awk '{$1="";print $0}'`
 set refdir_name = `echo $refDir | sed 's/:/ /g' | awk '{$1="";print $0}'`
 set target_name = `echo $target | sed 's/:/ /g' | awk '{$1="";print $0}'`
+set corner_name = `echo $corner | sed 's/:/ /g' | awk '{$1="";print $0}'`
+set corner_name = `echo $corner_name | sed 's/^ *//;s/ *$//'`
+
+# Normalize corner aliases to the actual params_centre subdirectory names
+# (params_centre/<tile>/0p9 and .../0p65) -- accepts either the short form
+# (0p9, 0p65) or the full PVT corner name (tt0p9v100c, tt0p65v0c) as input.
+if ("$corner_name" == "tt0p9v100c") then
+    set corner_name = "0p9"
+else if ("$corner_name" == "tt0p65v0c") then
+    set corner_name = "0p65"
+endif
 
 # Validate tile_name is not empty
 if ("$tile_name" == "" || "$tile_name" == " ") then
@@ -166,7 +178,21 @@ endif
 # Copy override files from params_centre to tile_dir
 if ("$params_centre" != "" && "$tile_dir" != "") then
     set params_tile_dir = "${params_centre}/${tile_name}"
-    
+
+    # Corner-aware override: if a corner was specified AND a matching
+    # per-corner subdirectory exists (params_centre/<tile>/<corner>), use that
+    # instead. Falls back to the flat params_centre/<tile> dir otherwise --
+    # preserves existing behavior for every run that doesn't pass a corner.
+    if ("$corner_name" != "" && "$corner_name" != " ") then
+        set params_corner_dir = "${params_centre}/${tile_name}/${corner_name}"
+        if (-d $params_corner_dir) then
+            set params_tile_dir = "$params_corner_dir"
+            echo "Corner specified ($corner_name) -- using corner-specific params dir: $params_tile_dir"
+        else
+            echo "Corner specified ($corner_name) but no corner-specific params dir found at $params_corner_dir -- falling back to: $params_tile_dir"
+        endif
+    endif
+
     if (-d $params_tile_dir) then
         echo "Copying params from: $params_tile_dir"
         
