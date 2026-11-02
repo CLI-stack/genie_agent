@@ -900,10 +900,31 @@ fc_shell> set_parasitic_parameters -early_spec para1
 basic), `-name` (default: TLUPlus base filename). Note: StarRC N-2017.12+ `nxtgrd` files can also
 be read here.
 `set_parasitic_parameters`: `-corners` (default current corner), `-early_spec`/`-late_spec`,
-`-early_temperature`/`-late_temperature`, `-library`. Only one early + one late model per corner.
+`-early_temperature`/`-late_temperature`, `-library` (default: current design library). Only one
+early + one late model per corner — can be changed at any time (e.g. switch to non-emulation
+TLUPlus after metal fill insertion).
 ```tcl
 update_timing     ;# triggers extraction automatically; explicit call if needed
 ```
+
+Two TLUPlus file kinds: **emulation** (used before metal fill insertion) and **non-emulation**
+(usable before and after — metal impact modeled via virtual metal fill pre-insertion, real metal
+fill post-insertion). Relative/no-path filenames are located via the `search_path` variable.
+
+#### TLUPlus Layer Mapping File
+
+Needed when TLUPlus layer names don't match the technology file's layer names (`-layermap` option
+on `read_parasitic_tech`). Syntax:
+```
+conducting_layers
+tf_metal_layer_name1 ... tf_metal_layer_namen
+ITF_metal_layer_name1 ... ITF_metal_layer_namen
+
+via_layers
+tf_via_layer_name1 ... tf_via_layer_namen
+ITF_via_layer_name1 ... ITF_via_layer_namen
+```
+Comments: lines starting with `*` or `#`.
 
 ### Fusion Signoff Extraction
 ```
