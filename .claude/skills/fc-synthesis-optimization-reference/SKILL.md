@@ -85,6 +85,185 @@ remove_wire_load_model -design top
 
 ---
 
+## MUX Optimization
+
+HDL `if`/`case` statements infer `SELECT_OP` cells, which Fusion Compiler maps
+to either combinational logic or multiplexer (MUX) cells from the target
+library, based on area costing.
+
+**Library requirement**: needs at least a 2:1 MUX cell in the library (inputs/
+outputs can be inverted). Without one:
+```
+Warning: Target library does not contain any 2-1 multiplexer. (OPT-853)
+```
+Excluded from use even if present: enabled MUX cells, bused output MUX,
+MUXes larger than 32:1.
+
+Force MUX-gate implementation for a specific `SELECT_OP` cell:
+```tcl
+fc_shell> set_attribute -objects [get_cells C10] -name map_to_mux -value true
+fc_shell> get_attribute -objects [get_cells C10] -name map_to_mux
+fc_shell> compile_fusion
+fc_shell> get_cells -hier -filter "map_to_mux==true && !infer_mux_override"
+```
+
+### Inferring MUXes for congestion relief
+
+AOI-gate-based AND/OR structures have high pin density → local routing
+hotspots → congestion. MUXes trade area for lower congestion. Three levers,
+in order of persistence:
+
+```tcl
+# 1. High-effort congestion flow (most aggressive, enable before synthesis)
+fc_shell> set_qor_strategy -stage synthesis -congestion_effort high
+
+# 2. map_to_mux attribute (apply sparingly -- area penalty, may give 0 benefit on uncongested logic)
+fc_shell> set_attribute -objects [get_cells <SELECT_OP_cell>] -name map_to_mux -value true
+
+# 3. infer_mux_override RTL pragma (persistent in RTL -- the RECOMMENDED one)
+```
+
+### Congestion optimization for hierarchical cells/modules (crossbars etc.)
+
+```tcl
+fc_shell> set_congestion_synthesis_strategy [get_modules mid] -effort_level medium
+fc_shell> set_congestion_synthesis_strategy [get_cells inst1] -effort_level high
+fc_shell> set_congestion_synthesis_strategy [get_cells inst1/inst5] -effort_level high
+```
+- `medium`: MUX + XOR congestion optimizations, crossbar synthesis.
+- `high`: everything in `medium`, plus more area-tolerant congestion
+  resolution; on advanced nodes also enables pin-cost-based area/delay mapping.
+- Applied **only** to the specified module/cell — does **not** propagate
+  recursively to child hierarchies (apply to each child separately if needed).
+- If the High Effort Congestion (HEC) flow is enabled, its settings **take
+  precedence** over `set_congestion_synthesis_strategy`.
+
+---
+
+## Sequential Mapping
+
+Two steps: **register inferencing** (RTL → technology-independent `SEQGEN`
+cell during elaboration) and **technology mapping** (`SEQGEN` → library gates
+during `compile_fusion`). `SEQGEN` pins: `clear`, `preset`, `next_state`,
+`clocked_on`, `data_in`, `enable`, `synch_clear`, `synch_preset`,
+`synch_toggle`, `synch_enable` (in), `Q`/`QN` (out).
+
+### Map exactly as described in RTL
+```tcl
+fc_shell> set_app_option -name compile.seqmap.exact_map -value true
+```
+Disables mapping to sequential cells with inverted outputs or unused ports.
+
+### Scan cell mapping
+During test-ready compile, regular FFs are replaced with scan (multiplexed)
+FFs. Scan pins unconnected until DFT stitching.
+```tcl
+fc_shell> set_app_option -name seqmap.bind_scan_pins -value <value>  ;# hold scan-enable pin inactive
+```
+If the library has no scan registers, nonscan cells are used + a warning is
+issued. Use `set_dont_use` on scan registers to force nonscan mapping.
+
+### Synchronous reset/preset registers
+Not inferred by default. Requires:
+```tcl
+// synopsys sync_set_reset   ;# RTL directive, OR
+fc_shell> set_app_option -name hdlin.elaborate.ff_infer_sync_set_reset -value true   ;# default false
+```
+Keep the reset/preset signal routed close to the register (even with the
+directive, if the library has dedicated reset/preset pins):
+```tcl
+fc_shell> set_app_option -name compile.seqmap.honor_sync_set_reset -value true
+```
+Not inferred for level-sensitive latches at all (always combinational on data).
+
+Asynchronous reset/preset mapping requires correct RTL description, matching
+library cells, and:
+```tcl
+fc_shell> set_app_option -name hdlin.elaborate.ff_infer_async_set_reset -value true   ;# default true
+```
+If no matching library cell exists, the cell is left unmapped.
+
+### Synchronous pin types on a library cell
+```tcl
+fc_shell> set_attribute [get_lib_pins my_lib/dffsrst/RN] nextstate_type clear
+```
+Valid `nextstate_type` values: `data`, `preset`, `clear`, `load`, `scan_in`, `scan_enable`.
+
+### Sequential output inversion
+Tool may map to a cell with inverted output if it improves QoR (also used
+when the library only has one type of async pin — set or reset — forcing
+inversion to use the opposite-polarity cell). Inverted-register info is
+written to the `.svf` file — **must** be included in Formality verification.
+```tcl
+fc_shell> set_app_option -name compile.seqmap.enable_output_inversion -value true   ;# default true, block-wide
+fc_shell> set_register_output_inversion <object_list> <true|false>   ;# per hier/leaf cell, overrides block setting
+```
+
+### Preventing QN pin usage
+```tcl
+fc_shell> set_app_option -name compile.seqmap.disable_qn_usage -value true
+```
+
+### Mapping synchronous enable logic to a MUX
+```tcl
+fc_shell> set_attribute "A1/B/reg[30] mid/sub1/Q_reg[0]" -name map_sync_enable_to_mux -value true
+fc_shell> set_attribute "mid3/apbif_reg/Q_reg[4]" -name map_sync_enable_to_mux -value true
+fc_shell> compile_fusion
+```
+
+### Shift register identification (auto)
+```tcl
+fc_shell> compile_fusion -to initial_opto
+fc_shell> set_app_option -name compile.seqmap.identify_shift_registers -value false   ;# default true
+```
+First register in the chain maps to a scan cell, the rest to nonscan cells —
+reduces area/congestion from fewer scan signals.
+
+### Mapping synchronizers to multistage library cells
+Chains of FFs used for CDC. Steps:
+```tcl
+# 1. Declare which multistage cells can replace a single-stage FF
+fc_shell> set_attribute [get_lib_cells LIB/FF_RESET] -name ff_chains -value [list LIB/SYNC2_RESET LIB/SYNC3_RESET]
+
+# 2. Declare stage count per multistage cell
+fc_shell> set_attribute [get_lib_cells LIB/SYNC2_RESET] -name ff_chain_stage -value 2
+fc_shell> set_attribute [get_lib_cells LIB/SYNC3_RESET] -name ff_chain_stage -value 3
+
+# 3. Register the cell set for synchronizer mapping (validated by default)
+fc_shell> set_syncff_libcells [list mylib/FF_RST mylib/SYNC2_RST mylib/SYNC3_RST]
+fc_shell> set_syncff_libcells -check_libraries [list ...]
+
+# Multiple synchronizer types (reset vs plain etc.) in one call:
+fc_shell> set_syncff_libcells { FFA FFSYNC2A FFSYNC3A FFB FFSYNC2B FFSYNC3B }
+
+# 4. Annotate RTL synchronizer chain members
+fc_shell> set_attribute sync_reg_1 syncff_first true
+fc_shell> set_attribute sync_reg_2 syncff_middle true   ;# for >2 stage chains
+fc_shell> set_attribute sync_reg_3 syncff_last true
+
+# 5. Compile -- mapping happens automatically
+fc_shell> compile_fusion
+```
+All cells in one `ff_chains` list must share identical control-signal types
+and compatible scan configuration. All registers in one synchronizer chain
+must use the same control signals, or the tool falls back to standard mapping
+with a warning.
+
+Validation error codes from `set_syncff_libcells`:
+`SQM-1054` (no valid single-stage cell with `ff_chains`), `SQM-1085`
+(single-stage cell missing `ff_chains`), `SQM-1086` (multistage cell missing
+`ff_chain_stage`), `SQM-1087` (multistage cell not in any `ff_chains` list),
+`SQM-1088` (duplicate stage values), `SQM-1056` (incompatible control signals).
+
+Reporting:
+```tcl
+fc_shell> report_syncff_libcells                       ;# configured cell sets, grouped by ff_chains, w/ stage counts
+fc_shell> report_transformed_registers -syncff         ;# mapped synchronizers + source registers combined
+fc_shell> get_cells -hier -filter "ref_name =~ SYNC*"  ;# verify synchronizer cells in the design
+```
+
+---
+
 ## Register Replication
 
 Fusion Compiler provides **three** commands for register replication. Pick the
@@ -240,6 +419,56 @@ fc_shell> set_register_merging "u1/count_reg*" false
 # Do not merge any flip-flops under instance u1
 fc_shell> set_register_merging "u1" false
 ```
+
+### Selectively removing or preserving constant and unloaded registers
+
+**Constant registers** (fixed value on one or more inputs, directly or via
+fanin-logic optimization) are removed by default:
+```tcl
+fc_shell> set_app_option -name compile.seqmap.remove_constant_registers -value false   ;# default true, block-wide
+fc_shell> set_constant_register_removal reg11 false                                    ;# per cell/module, overrides block setting
+fc_shell> set_constant_register_removal [get_module sub5] true                          ;# e.g. re-enable removal for sub5 only, after globally disabling
+fc_shell> report_constant_registers
+```
+
+**Unloaded registers** (output drives no load — from redundancy, constant
+propagation, or as-instantiated) are also removed by default; their input
+fanin cone is deleted too if otherwise unused:
+```tcl
+fc_shell> set_app_option -name compile.seqmap.remove_unloaded_registers -value false   ;# default true, block-wide
+fc_shell> set_unloaded_register_removal reg22 false                                     ;# per cell/module
+fc_shell> set_unloaded_register_removal [get_module sub5] true
+fc_shell> report_unloaded_registers
+```
+Both removal types log an info message to the compile log and `.svf` file.
+
+### Reporting cross-probing info for optimized registers (removed/merged/etc.)
+
+```tcl
+fc_shell> set_app_option -name compile.seqmap.print_cross_probing_info_for_removed_registers -value true
+```
+Prints RTL filename:line for each optimized-away register in both the compile
+log and `report_transformed_registers` output, e.g.:
+```
+Information: The register 'a/b_reg { {/user/test/design.v:49} }' is removed as constant 0 (SQM-4100)
+Information: The register 'a/c_reg{ {/user/test/design.v:193} }' is removed because it is unloaded. (SQM-4101)
+Information: The register 'a_reg[1] { {/user/testcases/top.v:113} }' is removed because it is merged to 'a_reg[0]'. (SQM-4102)
+```
+`report_transformed_registers` legend: `c0r`/`c1r` (const 0/1 removed), `ul`
+(unloaded removed), `inv` (inverted), `rep` (replicated), `mrg` (merged), `mb`
+(multibit), `mbd` (multibit debanked).
+
+### Controlling high-fanout-net synthesis
+
+Runs during the `initial_drc` stage. Use globally-routed nets (rather than
+the default topology estimate) to determine buffer-tree topology:
+```tcl
+fc_shell> set_app_option -name compile.initial_drc.global_route_based -value true
+```
+Benefits designs with high congestion between macro banks; **increases
+runtime** — enable only where routing channels are genuinely congested. Global
+routes used for this are deleted after high-fanout synthesis completes (during
+the DRC-fixing stage).
 
 ---
 
@@ -431,12 +660,49 @@ fc_shell> set_register_async_gating_pin -port <top_level_control_port>
 fc_shell> report_async_gated_registers
 ```
 
-Static/CDC-aware synthesis (reads a VC SpyGlass CDC database, applies
-constraints to avoid glitches on CDC paths; current scenario only — repeat
-per scenario; must run before `change_names`):
+---
+
+## Static Aware Synthesis (CDC-Aware Synthesis)
+
+Makes synthesis aware of clock-domain crossings so CDC paths (synchronizers,
+blocking gates, CDC muxes) aren't broken by optimization — avoids glitches
+and metastability-inducing transforms.
+
+Steps:
+1. Generate a CDC-paths database with the **VC SpyGlass** tool.
+2. Load the RTL into Fusion Compiler.
+3. Read the SpyGlass database and apply CDC-specific synthesis constraints:
 ```tcl
 fc_shell> set_cdc_restrictions -input <input_file> [-exclude_constraints <constraints_list>] [-verbose]
 ```
+4. Run `set_cdc_restrictions` **before** `change_names` to avoid naming
+   discrepancies. Applies to the **current scenario only** — repeat per
+   scenario.
+
+Verbatim example output:
+```
+fc_shell> set_cdc_restrictions -input cdc_data
+Information: set_cdc_restrictions: Finished processing 34 paths, waived 0 paths. (CDC-1101)
+CDC Restrictions Summary:
+  Source objects                                  1
+  Destination objects                             1
+  Synchronizer objects                            1
+  CG Synchronizer objects                         1
+  CG Exclude objects                              1
+  Blocking Gate objects                           1
+  CDC muxes                                       1
+```
+
+### Embedded area optimization flow
+
+During `logic_opto`, after the initial timing-optimization + DesignWare
+reselection/ungrouping step, an optional embedded area-optimization pass
+(dedicated ungrouping, fast area-driven logic restructuring, light timing
+optimization) can run before the rest of `logic_opto`'s optimizations:
+```tcl
+fc_shell> set_app_option -name compile.flow.areaResynthesis -value true
+```
+Useful for reducing area on blocks with many DesignWare hierarchies.
 
 ---
 
@@ -534,3 +800,21 @@ Works on Fusion Compiler logs from T-2022.03 or later; works on in-progress logs
   runtime via multiple placement/optimization passes.
 - Non-physical mode (`set_non_physical_mode`) is **one-way** — you cannot
   revert to physical mode afterward in the same session.
+- `set_congestion_synthesis_strategy` does **not** propagate recursively to
+  child hierarchies — apply it to each child module/instance separately.
+  If HEC (High Effort Congestion) flow is enabled, its settings override
+  `set_congestion_synthesis_strategy`.
+- Synchronous reset/preset is never inferred for level-sensitive latches —
+  always combinational logic on the data signal, regardless of RTL coding
+  style or library cell availability.
+- Sequential output inversion info is written to the `.svf` file — **must**
+  be included in Formality when verifying blocks that use it, or
+  verification will report false mismatches.
+- `set_constant_register_removal`/`set_unloaded_register_removal` per-
+  cell/module settings can be used to **re-enable** removal for a submodule
+  after globally disabling it (not just to disable for a submodule after
+  leaving the global default enabled) — the override direction is whatever
+  you pass, not fixed to "disable only."
+- `compile.initial_drc.global_route_based` (global-route-based high-fanout
+  buffering) **increases compile_fusion runtime** — enable only for designs
+  with genuinely congested routing channels, not as a default-on setting.
