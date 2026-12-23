@@ -90,25 +90,65 @@ def api_put(url, user, token, page_id, payload):
         sys.exit(f"HTTP {e.code}: {e.read().decode()}")
 
 
+# ── v2 page helpers (v1 GET/PUT /rest/api/content/{id} now returns HTTP 410) ──
+
+def _v2_request(url, user, token, method, path, payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(f"{url}/api/v2/{path}", data=data, method=method,
+                                 headers=auth_header(user, token))
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        sys.exit(f"HTTP {e.code}: {e.read().decode()}")
+
+
+def get_page(url, user, token, page_id, with_body=True):
+    """Return {id, title, version, created_at, body} for a page (storage format)."""
+    q = "?body-format=storage" if with_body else ""
+    d = _v2_request(url, user, token, "GET", f"pages/{page_id}{q}")
+    return {
+        "id":         d["id"],
+        "title":      d["title"],
+        "version":    d["version"]["number"],
+        "created_at": d["version"].get("createdAt", ""),
+        "body":       d.get("body", {}).get("storage", {}).get("value", ""),
+    }
+
+
+def put_page(url, user, token, page_id, title, body, current_version):
+    """Update a page body. Fails with a 409 if the page changed since current_version."""
+    payload = {
+        "id":      str(page_id),
+        "status":  "current",
+        "title":   title,
+        "body":    {"representation": "storage", "value": body},
+        "version": {"number": current_version + 1},
+    }
+    return _v2_request(url, user, token, "PUT", f"pages/{page_id}", payload)
+
+
 # ── commands ───────────────────────────────────────────────────────────────────
 
 def cmd_get(page_id, raw=False):
     url, user, token = load_credentials()
-    data = api_get(url, user, token, f"content/{page_id}?expand=body.storage,version")
-    title   = data["title"]
-    version = data["version"]["number"]
-    body    = data["body"]["storage"]["value"]
-    by      = data["version"]["by"]["displayName"]
-    when    = data["version"].get("when", "")
+    page    = get_page(url, user, token, page_id)
+    title   = page["title"]
+    version = page["version"]
+    body    = page["body"]
+    when    = page["created_at"]
 
-    print(f"Title   : {title}")
-    print(f"Version : {version}  (by {by}  at {when})")
-    print(f"Page ID : {page_id}")
-    print()
+    header = (f"Title   : {title}\n"
+              f"Version : {version}  (at {when})\n"
+              f"Page ID : {page_id}\n")
 
     if raw:
-        print(body)
+        # stdout must be the storage body and nothing else, so `get --raw > f`
+        # (or a pipe into `put --stdin`) can be edited and pushed back unchanged.
+        print(header, file=sys.stderr)
+        sys.stdout.write(body)
     else:
+        print(header)
         text = re.sub(r"<[^>]+>", " ", body)
         text = re.sub(r"&nbsp;", " ", text)
         text = re.sub(r"&#[0-9]+;", "", text)
@@ -119,23 +159,20 @@ def cmd_get(page_id, raw=False):
 
 def cmd_ver(page_id):
     url, user, token = load_credentials()
-    data = api_get(url, user, token, f"content/{page_id}?expand=version")
-    print(data["version"]["number"])
+    print(get_page(url, user, token, page_id, with_body=False)["version"])
+
+
+_GET_HEADER_RE = re.compile(r"\A\s*Title\s*:.*\n\s*Version\s*:.*\n\s*Page ID\s*:\s*\d+")
 
 
 def cmd_put(page_id, html_body):
+    if _GET_HEADER_RE.match(html_body):
+        sys.exit("ERROR: body starts with the 'Title / Version / Page ID' header that `get` prints, "
+                 "so it would be published as page text. Strip it, or re-fetch with `get --raw` "
+                 "(which now writes the body only to stdout).")
     url, user, token = load_credentials()
-    data = api_get(url, user, token, f"content/{page_id}?expand=version")
-    title   = data["title"]
-    version = data["version"]["number"]
-
-    payload = {
-        "version": {"number": version + 1},
-        "title":   title,
-        "type":    "page",
-        "body":    {"storage": {"value": html_body, "representation": "storage"}}
-    }
-    result = api_put(url, user, token, page_id, payload)
+    page   = get_page(url, user, token, page_id, with_body=False)
+    result = put_page(url, user, token, page_id, page["title"], html_body, page["version"])
     print(f"SUCCESS — '{result['title']}' updated to version {result['version']['number']}")
 
 

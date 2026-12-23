@@ -8,12 +8,15 @@ Read, update, or search Confluence pages using the REST API.
 ## Usage
 ```
 /confluence get   <page_id>                    # read and display page content
-/confluence get   <page_id> --raw              # show raw storage HTML
+/confluence get   <page_id> --raw              # raw storage HTML only (header goes to stderr)
 /confluence ver   <page_id>                    # show current version number
-/confluence put   <page_id> "<html>"           # update page body with inline HTML
-/confluence put   <page_id> --file <path>      # update page body from file
+/confluence put   <page_id> <html_file>        # update page body from a file (positional, no --file flag)
+/confluence put   <page_id> --stdin            # update page body from stdin
 /confluence find  <title keywords>             # search pages by title
 ```
+
+`get`, `ver` and `put` use the Confluence v2 pages API (`/wiki/api/v2/pages/{id}`); the v1
+`/rest/api/content/{id}` endpoint now returns HTTP 410. `find` still uses the v1 CQL search.
 
 Page IDs are the numeric part of Confluence URLs:
   https://amd.atlassian.net/wiki/spaces/MSIP/pages/**1767896436**/...
@@ -42,6 +45,11 @@ python3 script/confluence.py get <page_id>
 python3 script/confluence.py get <page_id> --raw   # raw HTML for editing
 ```
 
+`get --raw` writes ONLY the storage body to stdout; the `Title / Version / Page ID` header goes to
+stderr. So `get --raw > file.html` produces a file that is safe to edit and push back as-is. (Plain
+`get` without `--raw` still prints the header, for humans.) `put` refuses any body that starts with
+that header, because it would otherwise be published as visible page text.
+
 ### Get version number only
 ```bash
 python3 script/confluence.py ver <page_id>
@@ -60,9 +68,14 @@ python3 script/confluence.py get <page_id> --raw > /tmp/page_body.html
 
 # Step 2 — edit /tmp/page_body.html (Python/sed/etc.)
 
-# Step 3 — push update
-python3 script/confluence.py put <page_id> --file /tmp/page_body.html
+# Step 3 — check nobody edited the page since step 1, then push
+python3 script/confluence.py ver <page_id>        # must equal the version you fetched
+python3 script/confluence.py put <page_id> /tmp/page_body.html
 ```
+
+`put` reads the current version and publishes version+1, so it does not detect an edit made between
+your fetch and your push. Compare `ver` with the version you fetched (and re-read the page afterwards)
+when others may be editing it.
 
 Or for small inline changes, pipe directly:
 ```bash
@@ -90,7 +103,7 @@ new_section = '<p><strong>New content</strong></p>'
 new_body = raw + new_section
 with open('/tmp/new_body.html', 'w') as f:
     f.write(new_body)
-subprocess.run(['python3', 'script/confluence.py', 'put', PAGE_ID, '--file', '/tmp/new_body.html'])
+subprocess.run(['python3', 'script/confluence.py', 'put', PAGE_ID, '/tmp/new_body.html'])
 ```
 
 ### Update a specific cell by local-id
@@ -113,3 +126,9 @@ print(body)
 |------|----|
 | Godavari status June 2026 | `1718619227` |
 | Godavari status July 2026 | `1767896436` |
+| Godavari status August 2026 | `1820308589` |
+| Godavari status September 2026 | `1923106924` |
+| Godavari status October 2026 | `2021197082` |
+| Godavari status November 2026 | `2107215592` |
+| Godavari status December 2026 | `2219737820` |
+| Godavari WNS/TNS and Area Trend (Sep-Dec 2026) | `2222556549` |
