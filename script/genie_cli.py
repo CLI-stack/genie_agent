@@ -1284,7 +1284,7 @@ class GenieCLI:
                 continue
 
             # Lint waiver pattern: error:|filename:|code:|msg:|line:|column:|reason:|author:
-            lint_match = re.search(r'((?:error|filename|code|msg|line|column|reason|author)\s*:.*)$', line, re.I)
+            lint_match = re.search(r'(\b(?:error|filename|code|msg|line|column|reason|author)\s*:.*)$', line, re.I)
             if lint_match:
                 lint_waiver_list.append(lint_match.group(1).strip())
                 print(f"# Detected lint waiver: {lint_match.group(1).strip()}")
